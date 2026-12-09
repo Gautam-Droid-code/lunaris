@@ -15,8 +15,13 @@ import type { Radio, Track } from "@/lib/music";
 import { createPlayer, initialState, type PlayerState } from "@/lib/player-engine";
 import { createAudioBackend } from "@/lib/audio-backend";
 import { connectMediaSession } from "@/lib/media-session";
-import { createNativeAudioBackend, setNativeAudioMetadata } from "@/lib/native-audio-backend";
+import {
+  createNativeAudioBackend,
+  getNativePlayerState,
+  setNativeAudioMetadata,
+} from "@/lib/native-audio-backend";
 import { createYouTubePlayer } from "@/lib/youtube";
+import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 
 async function fetchRadio(videoId: string): Promise<Track[]> {
@@ -107,8 +112,8 @@ function PlayerHost({ visible }: { visible: boolean }) {
           onState: player.handleState,
           onError: player.handleError,
           onLoadFailure: player.handleLoadFailure,
-          onNext: () => player.next(),
-          onPrev: () => player.prev(),
+          onTrack: (index, videoId) => player.syncTrack(index, videoId),
+          onQueue: (tracks) => player.syncQueue(tracks),
         });
       } else if (useAudio) {
         createAudioBackend(host, {
@@ -196,7 +201,42 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     () => false,
   );
   useEffect(() => {
+    if (Capacitor.isNativePlatform()) return;
     return connectMediaSession(player);
+  }, []);
+
+  // Native playback keeps running while the app is gone. Re-read its state on launch and on
+  // every resume, and turn Android's back button into "send app to background".
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
+
+    const sync = () => {
+      void getNativePlayerState().then((native) => {
+        if (native) player.hydrate(native);
+      });
+    };
+    sync();
+
+    void App.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) sync();
+    }).then((handle) => {
+      if (disposed) void handle.remove();
+      else handles.push(handle);
+    });
+
+    void App.addListener("backButton", () => {
+      void App.minimizeApp();
+    }).then((handle) => {
+      if (disposed) void handle.remove();
+      else handles.push(handle);
+    });
+
+    return () => {
+      disposed = true;
+      handles.forEach((handle) => void handle.remove());
+    };
   }, []);
 
   useEffect(() => {

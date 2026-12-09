@@ -42,13 +42,12 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
-    // ExoPlayer + MediaSession for background audio
-    implementation "androidx.media3:media3-exoplayer:1.4.1"
-    implementation "androidx.media3:media3-session:1.4.1"
-    implementation "androidx.media3:media3-ui:1.4.1"
-    implementation "androidx.core:core-ktx:1.13.1"
-    implementation "androidx.media:media:1.7.0"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.2.10"
+    // ExoPlayer + MediaSession: native queue, notification, background playback.
+    implementation "androidx.media3:media3-exoplayer:1.11.1"
+    implementation "androidx.media3:media3-session:1.11.1"
+    implementation "androidx.core:core-ktx:1.17.0"
+    implementation "com.google.guava:guava:33.5.0-android"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

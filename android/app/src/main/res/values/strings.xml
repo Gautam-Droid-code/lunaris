@@ -4,4 +4,5 @@
     <string name="title_activity_main">Lunaris</string>
     <string name="package_name">com.lunaris.app</string>
     <string name="custom_url_scheme">com.lunaris.app</string>
+    <string name="notification_channel_name">Lunaris playback</string>
 </resources>

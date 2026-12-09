@@ -27,6 +27,32 @@ export type PlayerBackend = {
   duration(): number;
 };
 
+/**
+ * Extra capability for backends that own the queue themselves (the Android Media3 session).
+ * When present the engine stops advancing, extending and seeking by video id on its own.
+ */
+export type QueueBackend = {
+  setQueue(tracks: Track[], index: number, positionMs?: number): void;
+  appendTracks(tracks: Track[]): void;
+  replaceUpcoming(tracks: Track[]): void;
+  skipTo(index: number): void;
+  next(): void;
+  prev(): void;
+  setRepeat(mode: Repeat): void;
+};
+
+export type NativePlaybackState = {
+  isPlaying: boolean;
+  positionMs: number;
+  durationMs: number;
+  index: number;
+  repeat: Repeat;
+  tracks: Track[];
+  apiBase?: string;
+};
+
+type QueuePlayerBackend = PlayerBackend & QueueBackend;
+
 // Values of YT.PlayerState.
 const PLAYING = 1;
 const PAUSED = 2;
@@ -39,6 +65,12 @@ const MAX_SKIPS_IN_A_ROW = 5;
 const NOTICE_MS = 5000;
 
 const REPEAT_ORDER: Repeat[] = ["off", "all", "one"];
+
+function asQueueBackend(backend: PlayerBackend | null): QueuePlayerBackend | null {
+  if (!backend) return null;
+  const candidate = backend as Partial<QueueBackend>;
+  return typeof candidate.setQueue === "function" ? (backend as QueuePlayerBackend) : null;
+}
 
 export const initialState: PlayerState = {
   currentTrack: null,
@@ -112,7 +144,12 @@ export function createPlayer(
     pollTimer = null;
   }
 
+  function queueBackend(): QueuePlayerBackend | null {
+    return asQueueBackend(backend);
+  }
+
   function extend(force = false): Promise<void> {
+    if (queueBackend()) return Promise.resolve();
     if (extension?.version === queueVersion) return extension.promise;
 
     const key = `${queueVersion}:${state.queue.length}`;
@@ -145,11 +182,13 @@ export function createPlayer(
   }
 
   function extendIfNearEnd() {
+    if (queueBackend()) return;
     if (state.repeat !== "all" && state.index >= state.queue.length - 2) void extend();
   }
 
-  function start(index: number) {
+  function start(index: number, requeue = false) {
     const track = state.queue[index];
+    if (!track) return;
     startAnnounced = false;
     update({
       currentTrack: track,
@@ -157,12 +196,23 @@ export function createPlayer(
       currentTime: 0,
       duration: track.durationSeconds ?? 0,
     });
+    const native = queueBackend();
+    if (native) {
+      if (requeue) native.setQueue(state.queue, index, 0);
+      else native.skipTo(index);
+      return;
+    }
     if (backend) backend.load(track.videoId);
     else pendingVideoId = track.videoId;
     extendIfNearEnd();
   }
 
   async function advance() {
+    const native = queueBackend();
+    if (native) {
+      native.next();
+      return;
+    }
     const { index, queue, repeat } = state;
     if (index + 1 < queue.length) return start(index + 1);
     if (repeat === "all") return start(0);
@@ -175,6 +225,11 @@ export function createPlayer(
   }
 
   function handleEnded() {
+    if (queueBackend()) {
+      // Native already advanced (or the queue really is finished).
+      update({ isPlaying: false });
+      return;
+    }
     if (state.repeat === "one") {
       startAnnounced = false;
       backend?.seek(0);
@@ -221,6 +276,11 @@ export function createPlayer(
 
     /** Called when a video can't play, usually because its owner blocks embedding. */
     handleError() {
+      if (queueBackend()) {
+        // The native session skips failed items itself.
+        showNotice(`Skipped “${state.currentTrack?.title ?? "that song"}”, it can't play here`);
+        return;
+      }
       skips += 1;
       if (skips >= MAX_SKIPS_IN_A_ROW) {
         skips = 0;
@@ -264,12 +324,13 @@ export function createPlayer(
 
       if (isCurrent) {
         update({ queue: list, index, currentTrack: list[index] });
+        queueBackend()?.replaceUpcoming(list.slice(index + 1));
         extendIfNearEnd();
         if (!state.isPlaying) backend?.play();
         return;
       }
       update({ queue: list });
-      start(index);
+      start(index, true);
     },
 
     togglePlay() {
@@ -287,6 +348,21 @@ export function createPlayer(
     prev() {
       if (state.followMode) return;
       if (!state.currentTrack) return;
+      const native = queueBackend();
+      if (native) {
+        native.prev();
+        if (state.currentTime > RESTART_AFTER_SECONDS || state.index <= 0) {
+          update({ currentTime: 0 });
+        } else {
+          const index = state.index - 1;
+          const track = state.queue[index];
+          if (track) {
+            startAnnounced = false;
+            update({ index, currentTrack: track, currentTime: 0, duration: track.durationSeconds ?? 0 });
+          }
+        }
+        return;
+      }
       if (state.currentTime > RESTART_AFTER_SECONDS || state.index <= 0) {
         backend?.seek(0);
         update({ currentTime: 0 });
@@ -311,27 +387,33 @@ export function createPlayer(
     toggleShuffle() {
       const shuffle = !state.shuffle;
       const { queue, index } = state;
+      let nextQueue = queue;
+      let nextIndex = index;
       if (shuffle) {
         unshuffledQueue = [...queue];
         const played = queue.slice(0, index + 1);
-        update({ shuffle, queue: [...played, ...shuffled(queue.slice(index + 1))] });
+        nextQueue = [...played, ...shuffled(queue.slice(index + 1))];
+        update({ shuffle, queue: nextQueue });
       } else if (unshuffledQueue) {
         const restored = unshuffledQueue;
         unshuffledQueue = null;
-        update({
-          shuffle,
-          queue: restored,
-          index: state.currentTrack ? restored.indexOf(state.currentTrack) : index,
-        });
+        nextIndex = state.currentTrack ? restored.indexOf(state.currentTrack) : index;
+        nextQueue = restored;
+        update({ shuffle, queue: restored, index: nextIndex });
       } else {
         update({ shuffle });
       }
+      const native = queueBackend();
+      if (native) native.replaceUpcoming(nextQueue.slice(nextIndex + 1));
     },
 
     toggleRepeat() {
       const next = (REPEAT_ORDER.indexOf(state.repeat) + 1) % REPEAT_ORDER.length;
-      update({ repeat: REPEAT_ORDER[next] });
-      if (state.currentTrack) extendIfNearEnd();
+      const mode = REPEAT_ORDER[next];
+      update({ repeat: mode });
+      const native = queueBackend();
+      if (native) native.setRepeat(mode);
+      else if (state.currentTrack) extendIfNearEnd();
     },
 
     setFollowMode(on: boolean) {
@@ -345,7 +427,9 @@ export function createPlayer(
       unshuffledQueue = null;
       skips = 0;
       update({ queue: [track], index: 0, currentTrack: track, currentTime: 0, duration: track.durationSeconds ?? 0 });
-      if (backend) backend.load(track.videoId);
+      const native = queueBackend();
+      if (native) native.setQueue([track], 0, 0);
+      else if (backend) backend.load(track.videoId);
       else pendingVideoId = track.videoId;
     },
 
@@ -384,10 +468,11 @@ export function createPlayer(
         }
         const newIndex = Math.min(state.index, newQueue.length - 1);
         update({ queue: newQueue });
-        start(newIndex);
+        start(newIndex, true);
       } else {
         const newIndex = index < state.index ? state.index - 1 : state.index;
         update({ queue: newQueue, index: newIndex, currentTrack: state.currentTrack });
+        queueBackend()?.replaceUpcoming(newQueue.slice(newIndex + 1));
       }
     },
 
@@ -404,6 +489,7 @@ export function createPlayer(
       unshuffledQueue = null;
       queueVersion += 1;
       update({ queue: newQueue, index: newIndex, currentTrack: newQueue[newIndex] ?? state.currentTrack });
+      queueBackend()?.replaceUpcoming(newQueue.slice(newIndex + 1));
     },
 
     /** Clear all upcoming tracks, keeping the current one playing. */
@@ -416,6 +502,83 @@ export function createPlayer(
       unshuffledQueue = null;
       queueVersion += 1;
       update({ queue: [current], index: 0, currentTrack: current });
+      queueBackend()?.replaceUpcoming([]);
+    },
+
+    /** Native moved to another queue item; mirror it without touching the player. */
+    syncTrack(index: number, videoId?: string | null) {
+      let targetIndex = index;
+      if (videoId && state.queue[targetIndex]?.videoId !== videoId) {
+        const found = state.queue.findIndex((track) => track.videoId === videoId);
+        if (found >= 0) targetIndex = found;
+      }
+      const track = state.queue[targetIndex];
+      if (!track) return;
+      startAnnounced = false;
+      update({
+        index: targetIndex,
+        currentTrack: track,
+        currentTime: 0,
+        duration: track.durationSeconds ?? state.duration,
+      });
+      if (state.isPlaying) {
+        startAnnounced = true;
+        onTrackStart?.(track);
+        startPolling();
+      }
+    },
+
+    /** Native owns the queue now; adopt its version (radio songs it added included). */
+    syncQueue(tracks: Track[]) {
+      if (!tracks.length) return;
+      const currentVideoId = state.currentTrack?.videoId;
+      let index = state.index;
+      if (currentVideoId) {
+        const found = tracks.findIndex((track) => track.videoId === currentVideoId);
+        if (found >= 0) index = found;
+      } else if (index < 0 || index >= tracks.length) {
+        index = 0;
+      }
+      update({
+        queue: tracks,
+        index,
+        currentTrack: tracks[index] ?? state.currentTrack,
+        duration:
+          index >= 0 && tracks[index]?.durationSeconds
+            ? (tracks[index].durationSeconds as number)
+            : state.duration,
+      });
+    },
+
+    /** Rebuild state after the app was closed or backgrounded while native kept playing. */
+    hydrate(full: NativePlaybackState) {
+      if (!full || !full.tracks?.length) return;
+      const index = Math.min(Math.max(0, full.index), full.tracks.length - 1);
+      const track = full.tracks[index];
+      const sameTrack = state.currentTrack?.videoId === track.videoId;
+      const duration =
+        full.durationMs > 0 ? full.durationMs / 1000 : (track.durationSeconds ?? state.duration);
+      queueVersion += 1;
+      unshuffledQueue = null;
+      skips = 0;
+      update({
+        queue: full.tracks,
+        index,
+        currentTrack: track,
+        isPlaying: full.isPlaying,
+        currentTime: Math.max(0, full.positionMs) / 1000,
+        duration,
+        repeat: full.repeat ?? state.repeat,
+      });
+      if (full.isPlaying) {
+        startPolling();
+        if (!sameTrack) {
+          startAnnounced = true;
+          onTrackStart?.(track);
+        }
+      } else {
+        stopPolling();
+      }
     },
   };
 }
