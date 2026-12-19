@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -88,7 +89,23 @@ class AudioPlaybackService : Service() {
             isActive = true
         }
         updatePlaybackState()
-        startForeground(NOTIF_ID, buildNotification("Lunaris", "Ready"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        // Must promote within a few seconds of startForegroundService(), or Android kills the app.
+        promoteToForeground(buildNotification("Lunaris", "Ready"))
+    }
+
+    // FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK and the 3-arg startForeground() only exist on
+    // API 29+. Referencing them on older phones throws at runtime, so guard by API level, and
+    // never let a refused promotion take the whole app down.
+    private fun promoteToForeground(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed", e)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,7 +125,7 @@ class AudioPlaybackService : Service() {
         mediaSession?.isActive = true
         updateMetadata(title, artist, album, artworkUrl)
         updatePlaybackState()
-        startForeground(NOTIF_ID, buildNotification(title ?: "Lunaris", artist ?: ""), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        promoteToForeground(buildNotification(title ?: "Lunaris", artist ?: ""))
     }
 
     fun play() { player?.play(); mediaSession?.isActive = true; updatePlaybackState() }
@@ -165,7 +182,8 @@ class AudioPlaybackService : Service() {
                 nm.createNotificationChannel(NotificationChannel(channelId, "Lunaris playback", NotificationManager.IMPORTANCE_LOW))
             }
         }
-        val pi = PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: Intent()
+        val pi = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle(title)
             .setContentText(text)
@@ -184,5 +202,6 @@ class AudioPlaybackService : Service() {
 
     companion object {
         const val NOTIF_ID = 1001
+        private const val TAG = "AudioPlaybackService"
     }
 }
