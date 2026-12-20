@@ -633,3 +633,187 @@
     transform: none;
   }
 }
+
+/* --- UX pass (Dec 2026) --------------------------------------------------- */
+
+/*
+ * Readability: muted text and eyebrows stay at or above 4.5:1 on both themes.
+ * Faint shadows alone don't read in sunlight, so raised controls also get a
+ * hairline edge in the light-source direction.
+ */
+:root,
+:root[data-theme="dark"] {
+  --nm-edge: rgba(255, 255, 255, 0.06);
+  --nm-danger: #ff8a8a;
+}
+
+:root[data-theme="light"] {
+  --nm-edge: rgba(255, 255, 255, 0.55);
+  --nm-danger: #b42318;
+}
+
+.nm-muted {
+  opacity: 0.85;
+}
+
+.nm-eyebrow {
+  opacity: 0.85;
+}
+
+.nm-danger {
+  color: var(--nm-danger);
+}
+
+.nm-raised,
+.nm-raised-sm {
+  outline: 1px solid var(--nm-edge);
+  outline-offset: -1px;
+}
+
+/* Bottom navigation: a floating raised pill; the current tab sinks in. */
+.nm-tabbar {
+  background: var(--nm-bg);
+  border-radius: 24px;
+}
+
+.nm-tab {
+  border-radius: 16px;
+  color: var(--nm-text);
+  transition:
+    box-shadow var(--nm-duration) var(--nm-ease),
+    color var(--nm-duration) var(--nm-ease);
+}
+
+.nm-tab[aria-current="page"] {
+  color: var(--nm-accent);
+  box-shadow:
+    inset var(--nm-distance-sm) var(--nm-distance-sm) var(--nm-blur-sm) var(--nm-shadow-dark),
+    inset calc(-1 * var(--nm-distance-sm)) calc(-1 * var(--nm-distance-sm)) var(--nm-blur-sm)
+      var(--nm-shadow-light);
+}
+
+/* Mini player: thin progress groove along the bottom edge. */
+.nm-mini-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--nm-bg);
+  box-shadow:
+    inset 1px 1px 2px var(--nm-shadow-dark),
+    inset -1px -1px 2px var(--nm-shadow-light);
+  overflow: hidden;
+}
+
+.nm-mini-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--nm-accent);
+  border-radius: inherit;
+}
+
+/* Playing: the play disc sinks in and takes the accent, not shadow alone. */
+.nm-mini-play.nm-play-glow,
+.nm-play-disc.nm-play-glow {
+  box-shadow:
+    inset var(--nm-distance-sm) var(--nm-distance-sm) var(--nm-blur-sm) var(--nm-shadow-dark),
+    inset calc(-1 * var(--nm-distance-sm)) calc(-1 * var(--nm-distance-sm)) var(--nm-blur-sm)
+      var(--nm-shadow-light);
+}
+
+/* Song options: a bottom sheet on phones, a centred card on wide screens. */
+.nm-sheet {
+  background: var(--nm-bg);
+  color: var(--nm-text);
+  border-radius: 28px 28px 0 0;
+}
+
+@media (min-width: 640px) {
+  .nm-sheet {
+    border-radius: 28px;
+  }
+}
+
+.nm-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.nm-sheet-handle {
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+}
+
+.nm-sheet-item {
+  color: var(--nm-text-strong);
+  transition: box-shadow var(--nm-duration) var(--nm-ease);
+}
+
+.nm-sheet-item:active {
+  box-shadow:
+    inset var(--nm-distance-sm) var(--nm-distance-sm) var(--nm-blur-sm) var(--nm-shadow-dark),
+    inset calc(-1 * var(--nm-distance-sm)) calc(-1 * var(--nm-distance-sm)) var(--nm-blur-sm)
+      var(--nm-shadow-light);
+}
+
+.nm-toast {
+  background: var(--nm-bg);
+  color: var(--nm-text-strong);
+  border-radius: 18px;
+}
+
+/* Chips for recent searches and quick picks. */
+.nm-chip {
+  display: inline-flex;
+  min-height: 2.5rem;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 999px;
+  padding-inline: 1rem;
+  background: var(--nm-bg);
+  color: var(--nm-text-strong);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.nm-chip:active {
+  box-shadow:
+    inset var(--nm-distance-sm) var(--nm-distance-sm) var(--nm-blur-sm) var(--nm-shadow-dark),
+    inset calc(-1 * var(--nm-distance-sm)) calc(-1 * var(--nm-distance-sm)) var(--nm-blur-sm)
+      var(--nm-shadow-light);
+}
+
+/* Horizontal shelves scroll with the thumb and snap to cards. */
+.nm-shelf {
+  display: flex;
+  gap: 0.75rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding: 0.5rem 0.25rem 0.75rem;
+  scrollbar-width: none;
+}
+
+.nm-shelf::-webkit-scrollbar {
+  display: none;
+}
+
+.nm-shelf > * {
+  scroll-snap-align: start;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nm-tab,
+  .nm-sheet-item {
+    transition: none;
+  }
+}
+
+/* Room for the floating tab bar and mini player below the last item. */
+.nm-page-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 11rem);
+}
+
+@media (min-width: 1024px) {
+  .nm-page-bottom {
+    padding-bottom: 8rem;
+  }
+}

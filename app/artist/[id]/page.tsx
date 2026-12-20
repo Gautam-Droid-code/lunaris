@@ -80,7 +80,7 @@ async function ArtistContent({ params }: { params: Promise<{ id: string }> }) {
 export default function ArtistPage({ params }: PageProps<"/artist/[id]">) {
   return (
     <main className="nm-screen min-h-dvh">
-      <div className="nm-container flex flex-col gap-6 pb-32 pt-5">
+      <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
         <AppHeader showBack />
         <Suspense
           fallback={

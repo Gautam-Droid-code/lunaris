@@ -10,6 +10,7 @@ import { artUrl } from "@/lib/format";
 import { usePlayer } from "@/components/player-provider";
 import { artistNames } from "@/lib/format";
 import { openTrackMenu } from "@/lib/library-store";
+import { LongPressButton } from "@/lib/use-long-press";
 import type { Track } from "@/lib/music";
 
 /**
@@ -26,11 +27,14 @@ export function TrackList({
   playsAlone = false,
   variant = "default",
   showAddToGroup = false,
+  playlistId = null,
 }: {
   tracks: Track[];
   playsAlone?: boolean;
   variant?: "default" | "neumorphic" | "chart";
   showAddToGroup?: boolean;
+  /** Set on a saved playlist, so the song menu can offer "Remove from playlist". */
+  playlistId?: string | null;
 }) {
   const { currentTrack, playTrack } = usePlayer();
   const { room } = useCurrentRoom();
@@ -86,8 +90,9 @@ export function TrackList({
             key={`${track.videoId}-${index}`}
             className={softRows ? "flex items-center gap-1" : "flex items-center"}
           >
-            <button
+            <LongPressButton
               type="button"
+              onLongPress={() => openTrackMenu(track, playlistId)}
               onClick={() => playTrack(track, playsAlone ? undefined : tracks)}
               aria-current={isCurrent || undefined}
               className={
@@ -163,7 +168,7 @@ export function TrackList({
                   )}
                 </>
               )}
-            </button>
+            </LongPressButton>
             {showAddToGroup && room && (
               <button
                 type="button"
@@ -180,7 +185,7 @@ export function TrackList({
             )}
             <button
               type="button"
-              onClick={() => openTrackMenu(track)}
+              onClick={() => openTrackMenu(track, playlistId)}
               aria-label={`More options for ${track.title ?? "this song"}`}
               className={
                 chart

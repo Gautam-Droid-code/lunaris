@@ -72,7 +72,7 @@ async function Browse() {
 export default function BrowsePage() {
   return (
     <main className="nm-screen min-h-dvh">
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-5 pb-32 pt-5 md:max-w-4xl lg:max-w-6xl">
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-5 nm-page-bottom pt-5 md:max-w-4xl lg:max-w-6xl">
         <AppHeader showBack={false} />
         <Link
           href="/search"

@@ -6,7 +6,11 @@ type LibraryState = LibraryData & {
   ready: boolean;
   likedIds: Set<string>;
   menuTrack: Track | null;
+  /** The saved playlist the menu was opened from, so it can offer "Remove". */
+  menuPlaylistId: string | null;
   message: string | null;
+  /** Bumps when a playlist's songs change, so open playlist pages reload. */
+  playlistVersion: number;
 };
 
 const initialState: LibraryState = {
@@ -16,7 +20,9 @@ const initialState: LibraryState = {
   likedIds: new Set(),
   playlists: [],
   menuTrack: null,
+  menuPlaylistId: null,
   message: null,
+  playlistVersion: 0,
 };
 
 const MESSAGE_MS = 4000;
@@ -31,7 +37,7 @@ function update(patch: Partial<LibraryState>) {
   listeners.forEach((listener) => listener());
 }
 
-function showMessage(message: string) {
+export function showMessage(message: string) {
   if (messageTimer) clearTimeout(messageTimer);
   messageTimer = setTimeout(() => update({ message: null }), MESSAGE_MS);
   update({ message });
@@ -121,8 +127,60 @@ export async function recordPlay(track: Track) {
   send("/api/library/history", "POST", toSaved(track)).catch(() => {});
 }
 
-export const openTrackMenu = (track: Track) => update({ menuTrack: track });
-export const closeTrackMenu = () => update({ menuTrack: null });
+export const openTrackMenu = (track: Track, playlistId: string | null = null) =>
+  update({ menuTrack: track, menuPlaylistId: playlistId });
+export const closeTrackMenu = () => update({ menuTrack: null, menuPlaylistId: null });
+
+export async function renamePlaylist(id: string, name: string): Promise<boolean> {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  try {
+    await send(`/api/library/playlists/${id}`, "PATCH", { name: trimmed });
+    update({
+      playlists: state.playlists.map((item) => (item.id === id ? { ...item, name: trimmed } : item)),
+      playlistVersion: state.playlistVersion + 1,
+    });
+    showMessage("Playlist renamed");
+    return true;
+  } catch {
+    showMessage("Couldn't rename that playlist");
+    return false;
+  }
+}
+
+export async function deletePlaylist(id: string): Promise<boolean> {
+  const previous = state.playlists;
+  const name = previous.find((item) => item.id === id)?.name;
+  update({ playlists: previous.filter((item) => item.id !== id) });
+  try {
+    await send(`/api/library/playlists/${id}`, "DELETE", {});
+    showMessage(name ? `Deleted “${name}”` : "Playlist deleted");
+    return true;
+  } catch {
+    update({ playlists: previous });
+    showMessage("Couldn't delete that playlist");
+    return false;
+  }
+}
+
+export async function removeFromPlaylist(playlistId: string, track: Track): Promise<boolean> {
+  try {
+    await send(`/api/library/playlists/${playlistId}/tracks`, "DELETE", {
+      videoId: track.videoId,
+    });
+    update({
+      playlists: state.playlists.map((item) =>
+        item.id === playlistId ? { ...item, trackCount: Math.max(0, item.trackCount - 1) } : item,
+      ),
+      playlistVersion: state.playlistVersion + 1,
+    });
+    showMessage("Removed from playlist");
+    return true;
+  } catch {
+    showMessage("Couldn't remove that song");
+    return false;
+  }
+}
 
 /** The login page's address, returning here afterwards. */
 export function loginHref(): string {

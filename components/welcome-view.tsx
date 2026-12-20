@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePlayer } from "@/components/player-provider";
+import { ContinueListening } from "@/components/continue-listening";
 import { Cover } from "@/components/cover";
 import { PlayIcon } from "@/components/icons";
 import { Logo } from "@/components/logo";
@@ -28,7 +29,7 @@ export function WelcomeView({
 
   return (
     <main className="nm-screen min-h-dvh">
-      <div className="nm-container flex flex-col gap-6 pb-24 pt-5">
+      <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
         {/* Top bar */}
         <header className="flex items-center justify-between">
           <Logo variant="full" size={28} />
@@ -46,7 +47,10 @@ export function WelcomeView({
           </div>
         </header>
 
-        {/* Hero */}
+        {signedIn && <ContinueListening />}
+
+        {/* Hero (guests only: signed-in listeners land on their music first) */}
+        {!signedIn && (
         <section className="nm-card nm-raised p-6 md:p-10">
           <p className="nm-eyebrow">Welcome</p>
           <h1 className="mt-2 text-4xl font-semibold tracking-tight nm-strong md:text-6xl">
@@ -89,6 +93,7 @@ export function WelcomeView({
             )}
           </div>
         </section>
+        )}
 
         {/* Top tracks */}
         {topSongs.length > 0 && (

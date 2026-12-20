@@ -11,10 +11,11 @@ import type { Track } from "@/lib/music";
 type Loaded = { name: string; tracks: Track[] };
 
 export function SavedPlaylist({ id }: { id: string }) {
-  const { ready, user, playlists } = useLibrary();
+  const { ready, user, playlists, playlistVersion } = useLibrary();
   const [playlist, setPlaylist] = useState<Loaded | "failed" | "missing" | null>(null);
   const email = user?.email;
   const trackCount = playlists.find((item) => item.id === id)?.trackCount;
+  const name = playlists.find((item) => item.id === id)?.name;
 
   // Reloads when a song is added, because this page stays alive across navigation.
   useEffect(() => {
@@ -30,7 +31,7 @@ export function SavedPlaylist({ id }: { id: string }) {
         if (!controller.signal.aborted) setPlaylist("failed");
       });
     return () => controller.abort();
-  }, [id, email, trackCount]);
+  }, [id, email, trackCount, playlistVersion]);
 
   if (ready && !user) return <LoginPrompt next={`/library/playlists/${id}`} />;
   if (!ready || playlist === null) return <LoadingCard label="Loading playlist…" />;
@@ -52,7 +53,8 @@ export function SavedPlaylist({ id }: { id: string }) {
   return (
     <CollectionView
       kind="playlist"
-      title={playlist.name}
+      playlistId={id}
+      title={name ?? playlist.name}
       subtitle={subtitle || "0 songs"}
       thumbnails={thumbnails}
       tracks={playlist.tracks}

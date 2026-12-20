@@ -136,7 +136,7 @@ function RoomEntry() {
 export default function RoomPage() {
   return (
     <main className="nm-screen min-h-dvh">
-      <div className="nm-container flex flex-col gap-6 pb-32 pt-5">
+      <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
         <AppHeader showBack />
         <Suspense fallback={<div className="nm-well nm-inset h-24 animate-pulse rounded-2xl" />}>
           <RoomEntry />

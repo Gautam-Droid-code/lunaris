@@ -14,6 +14,8 @@ export type PlayerState = {
   repeat: Repeat;
   notice: string | null;
   followMode: boolean;
+  /** Sleep timer: pause when the current song ends. */
+  stopAfterCurrent: boolean;
 };
 
 /** The parts of a video player the engine needs. YouTube implements this in the browser. */
@@ -52,6 +54,7 @@ export const initialState: PlayerState = {
   repeat: "off",
   notice: null,
   followMode: false,
+  stopAfterCurrent: false,
 };
 
 function shuffled<T>(items: T[]): T[] {
@@ -175,6 +178,11 @@ export function createPlayer(
   }
 
   function handleEnded() {
+    if (state.stopAfterCurrent) {
+      update({ stopAfterCurrent: false, isPlaying: false });
+      showNotice("Sleep timer: paused");
+      return;
+    }
     if (state.repeat === "one") {
       startAnnounced = false;
       backend?.seek(0);
@@ -184,7 +192,7 @@ export function createPlayer(
     }
   }
 
-  return {
+  const api = {
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -270,6 +278,42 @@ export function createPlayer(
       }
       update({ queue: list });
       start(index);
+    },
+
+    /** Pauses if playing. Used by the sleep timer. */
+    pause() {
+      if (state.isPlaying) backend?.pause();
+    },
+
+    setStopAfterCurrent(on: boolean) {
+      update({ stopAfterCurrent: on });
+    },
+
+    /** Puts a song right after the current one. */
+    playNext(track: Track) {
+      if (state.followMode) return;
+      if (!state.currentTrack) return api.playTrack(track);
+      const queue = state.queue.filter(
+        (item, i) => i === state.index || item.videoId !== track.videoId,
+      );
+      const index = queue.indexOf(state.currentTrack);
+      queue.splice(index + 1, 0, track);
+      unshuffledQueue = null;
+      update({ queue, index });
+      showNotice(`“${track.title ?? "Song"}” plays next`);
+    },
+
+    /** Adds a song to the end of the queue. */
+    addToQueue(track: Track) {
+      if (state.followMode) return;
+      if (!state.currentTrack) return api.playTrack(track);
+      if (state.queue.some((item) => item.videoId === track.videoId)) {
+        showNotice("Already in your queue");
+        return;
+      }
+      unshuffledQueue?.push(track);
+      update({ queue: [...state.queue, track] });
+      showNotice(`Added “${track.title ?? "song"}” to the queue`);
     },
 
     togglePlay() {
@@ -418,4 +462,5 @@ export function createPlayer(
       update({ queue: [current], index: 0, currentTrack: current });
     },
   };
+  return api;
 }

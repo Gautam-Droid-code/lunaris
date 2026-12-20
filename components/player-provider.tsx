@@ -43,6 +43,10 @@ type PlayerActions = Pick<
   | "removeFromQueue"
   | "reorderQueue"
   | "clearQueue"
+  | "pause"
+  | "setStopAfterCurrent"
+  | "playNext"
+  | "addToQueue"
   | "setFollowMode"
   | "remoteLoad"
   | "remotePlay"
@@ -68,6 +72,10 @@ const actions: PlayerActions = {
   removeFromQueue: player.removeFromQueue,
   reorderQueue: player.reorderQueue,
   clearQueue: player.clearQueue,
+  pause: player.pause,
+  setStopAfterCurrent: player.setStopAfterCurrent,
+  playNext: player.playNext,
+  addToQueue: player.addToQueue,
 };
 
 const PlayerContext = createContext<(PlayerState & PlayerActions) | null>(null);

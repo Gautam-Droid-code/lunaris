@@ -178,7 +178,7 @@ export default function RoomScreen({ params }: { params: Promise<{ id: string }>
   if (loading) {
     return (
       <main className="nm-screen min-h-dvh">
-        <div className="nm-container flex flex-col gap-6 pb-32 pt-5">
+        <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
           <AppHeader showBack />
           <div className="nm-well nm-inset h-40 animate-pulse rounded-2xl" />
         </div>
@@ -189,7 +189,7 @@ export default function RoomScreen({ params }: { params: Promise<{ id: string }>
   if (error || !room) {
     return (
       <main className="nm-screen min-h-dvh">
-        <div className="nm-container flex flex-col gap-6 pb-32 pt-5">
+        <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
           <AppHeader showBack />
           <Notice variant="neumorphic" title={error ?? "Room not found"} />
         </div>
@@ -203,7 +203,7 @@ export default function RoomScreen({ params }: { params: Promise<{ id: string }>
 
   return (
     <main className="nm-screen min-h-dvh">
-      <div className="nm-container flex flex-col gap-6 pb-32 pt-5">
+      <div className="nm-container flex flex-col gap-6 nm-page-bottom pt-5">
         <AppHeader showBack />
         <section className="nm-card nm-raised p-5">
           <p className="nm-eyebrow">Room code</p>

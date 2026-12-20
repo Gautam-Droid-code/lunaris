@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { HeartIcon } from "@/components/icons";
+import { tap } from "@/lib/haptics";
 import { loginHref, setLiked, useLibrary } from "@/lib/library-store";
 import type { Track } from "@/lib/music";
 
@@ -11,6 +12,7 @@ export function LikeButton({ tracks, label }: { tracks: Track[]; label: string }
   const liked = tracks.length > 0 && tracks.every((track) => likedIds.has(track.videoId));
 
   function toggle() {
+    tap();
     if (user) void setLiked(tracks, !liked);
     else router.push(loginHref());
   }

@@ -2,6 +2,7 @@
 
 import { PauseIcon, PlayIcon } from "@/components/icons";
 import { usePlayer } from "@/components/player-provider";
+import { tap } from "@/lib/haptics";
 
 export function PlayButton({
   className,
@@ -16,7 +17,10 @@ export function PlayButton({
   return (
     <button
       type="button"
-      onClick={togglePlay}
+      onClick={() => {
+        tap();
+        togglePlay();
+      }}
       disabled={!currentTrack}
       aria-label={isPlaying ? "Pause" : "Play"}
       className={`${className}${isPlaying ? " nm-play-glow" : ""}`}

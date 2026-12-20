@@ -15,8 +15,11 @@ import {
   QueueIcon,
   RepeatIcon,
   ShuffleIcon,
+  TimerIcon,
   VolumeIcon,
 } from "@/components/icons";
+import { tap } from "@/lib/haptics";
+import { cycleSleepTimer, resetSleepTimer, useSleepTimer } from "@/lib/sleep-timer";
 import { LikeButton } from "@/components/like-button";
 import { PlayButton } from "@/components/play-button";
 import { useCurrentRoom } from "@/lib/room-store";
@@ -186,7 +189,21 @@ function PlayerCard({
     next,
     currentTime,
     seek,
+    pause,
+    setStopAfterCurrent,
+    stopAfterCurrent,
   } = usePlayer();
+  const sleep = useSleepTimer();
+  // The engine clears its flag after pausing at the song's end; mirror that here.
+  useEffect(() => {
+    if (!stopAfterCurrent) resetSleepTimer();
+  }, [stopAfterCurrent]);
+  const sleepLabel =
+    sleep.choice === "off"
+      ? "Sleep timer off"
+      : sleep.choice === "end"
+        ? "Sleep timer: end of song"
+        : `Sleep timer: ${sleep.choice} minutes`;
   const { room } = useCurrentRoom();
   const { needsTap, unlock, isLeader } = useRoomSyncState();
   const isFollower = !!room && !isLeader;
@@ -263,7 +280,10 @@ function PlayerCard({
         <div className="mt-4 flex items-center justify-center gap-3">
           <button
             type="button"
-            onClick={prev}
+            onClick={() => {
+              tap();
+              prev();
+            }}
             disabled={!currentTrack || isFollower}
             aria-label="Previous track"
             className={`nm-icon-button nm-raised grid size-11 place-items-center ${isFollower ? "opacity-50" : ""}`}
@@ -294,7 +314,10 @@ function PlayerCard({
           </button>
           <button
             type="button"
-            onClick={next}
+            onClick={() => {
+              tap();
+              next();
+            }}
             disabled={!currentTrack || isFollower}
             aria-label="Next track"
             className={`nm-icon-button nm-raised grid size-11 place-items-center ${isFollower ? "opacity-50" : ""}`}
@@ -310,7 +333,10 @@ function PlayerCard({
       <div className="mt-4 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={toggleShuffle}
+          onClick={() => {
+            tap();
+            toggleShuffle();
+          }}
           aria-label="Shuffle"
           aria-pressed={shuffle}
           className={`nm-icon-button nm-raised grid size-11 place-items-center ${
@@ -321,7 +347,10 @@ function PlayerCard({
         </button>
         <button
           type="button"
-          onClick={toggleRepeat}
+          onClick={() => {
+            tap();
+            toggleRepeat();
+          }}
           aria-label={repeatLabel}
           title={repeatLabel}
           aria-pressed={repeat !== "off"}
@@ -342,6 +371,26 @@ function PlayerCard({
         >
           <QueueIcon className="size-4" />
         </Link>
+        <button
+          type="button"
+          onClick={() => {
+            tap();
+            cycleSleepTimer({ pause, setStopAfterCurrent });
+          }}
+          aria-label={sleepLabel}
+          title={sleepLabel}
+          aria-pressed={sleep.choice !== "off"}
+          className={`nm-icon-button nm-raised relative grid size-11 place-items-center ${
+            sleep.choice === "off" ? "" : "nm-icon-button-active"
+          }`}
+        >
+          <TimerIcon className="size-4" />
+          {sleep.choice !== "off" && (
+            <span className="absolute -bottom-1 text-[0.55rem] font-bold leading-none">
+              {sleep.choice === "end" ? "end" : sleep.choice}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => openTrackMenu(track)}

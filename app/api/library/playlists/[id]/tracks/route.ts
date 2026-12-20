@@ -28,3 +28,24 @@ export function POST(
     return NextResponse.json({ added: true });
   });
 }
+
+/** Removes one song from a playlist. */
+export function DELETE(
+  request: NextRequest,
+  { params }: RouteContext<"/api/library/playlists/[id]/tracks">,
+) {
+  return asUser(request, async (supabase) => {
+    const { id } = await params;
+    const body = (await request.json().catch(() => null)) as { videoId?: unknown } | null;
+    const videoId = body?.videoId;
+    if (typeof videoId !== "string" || !/^[\w-]{1,64}$/.test(videoId)) return badRequest();
+
+    const { error } = await supabase
+      .from("playlist_tracks")
+      .delete()
+      .eq("playlist_id", id)
+      .eq("video_id", videoId);
+    if (error) throw error;
+    return NextResponse.json({ ok: true });
+  });
+}

@@ -5,6 +5,7 @@ import { usePlayer } from "@/components/player-provider";
 import { Cover } from "@/components/cover";
 import { LikeButton } from "@/components/like-button";
 import { PlayIcon, PlusIcon, ShuffleIcon } from "@/components/icons";
+import { PlaylistActions } from "@/components/playlist-actions";
 import { TrackList } from "@/components/track-list";
 import type { Thumbnail, Track } from "@/lib/music";
 
@@ -14,8 +15,11 @@ export function CollectionView({
   subtitle,
   thumbnails,
   tracks,
+  playlistId = null,
 }: {
   kind: "album" | "playlist";
+  /** Set for the user's own saved playlist: enables rename, delete and remove-song. */
+  playlistId?: string | null;
   title: string;
   subtitle: string;
   thumbnails: Thumbnail[];
@@ -41,7 +45,7 @@ export function CollectionView({
             {title}
           </h1>
           <p className="mt-1 truncate text-sm nm-muted">{subtitle}</p>
-          {(tracks.length > 0 || isPlaylist) && (
+          {(tracks.length > 0 || isPlaylist || playlistId) && (
             <div className="mt-4 flex flex-wrap items-center gap-3">
               {tracks.length > 0 && (
                 <>
@@ -77,6 +81,7 @@ export function CollectionView({
                   <PlusIcon className="size-5 nm-strong" />
                 </Link>
               )}
+              {playlistId && <PlaylistActions id={playlistId} name={title} />}
             </div>
           )}
         </div>
@@ -84,7 +89,7 @@ export function CollectionView({
 
       <div className="min-w-0 flex-1">
         {tracks.length > 0 ? (
-          <TrackList tracks={tracks} variant="chart" />
+          <TrackList tracks={tracks} variant="chart" playlistId={playlistId} />
         ) : (
           <div className="nm-well nm-inset flex min-h-[160px] flex-col items-center justify-center gap-3 p-8 text-center">
             <p className="font-medium nm-strong">No tracks here yet</p>

@@ -11,7 +11,8 @@ export async function SearchResults({
 }) {
   const { q } = await searchParams;
   const term = (Array.isArray(q) ? q[0] : q)?.trim();
-  if (!term) return <Notice title="Search for something to play" variant="neumorphic" />;
+  // With no query, the search box shows recent searches and quick picks instead.
+  if (!term) return null;
 
   const result = await attempt(() =>
     Promise.all([
