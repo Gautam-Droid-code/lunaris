@@ -22,7 +22,11 @@ import androidx.core.app.NotificationCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import android.os.Handler
+import android.os.Looper
 import java.net.URL
 import kotlin.concurrent.thread
 
@@ -33,6 +37,14 @@ class AudioPlaybackService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    // User-Agent is switched per song: YouTube stream URLs must be fetched with the UA of the
+    // client that produced them.
+    private val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(YouTubeAudioResolver.BROWSER_USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
+    // Bumped on every load() so a slow lookup for an old song can't replace a newer one.
+    private var loadGeneration = 0
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSessionCompat? = null
     private var listener: PlaybackListener? = null
@@ -53,7 +65,10 @@ class AudioPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        player = ExoPlayer.Builder(this).setWakeMode(C.WAKE_MODE_NETWORK).build().apply {
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build().apply {
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     when (playbackState) {
@@ -119,13 +134,38 @@ class AudioPlaybackService : Service() {
         currentArtist = artist
         currentAlbum = album
         currentArtworkUrl = artworkUrl
-        val item = MediaItem.fromUri(Uri.parse(url))
-        player?.setMediaItem(item)
-        player?.prepare()
+        val generation = ++loadGeneration
+        // Stop the previous song right away; play() keeps playWhenReady set, so the new one
+        // starts as soon as its stream is found.
+        player?.stop()
+        val videoId = YouTubeAudioResolver.videoIdFrom(url)
+        if (videoId == null) {
+            startStream(url, YouTubeAudioResolver.BROWSER_USER_AGENT)
+        } else {
+            thread(name = "resolve-$videoId") {
+                // Find the audio on the phone itself; YouTube blocks the Vercel server as a bot.
+                val resolved = YouTubeAudioResolver.resolve(videoId)
+                mainHandler.post {
+                    if (generation != loadGeneration) return@post
+                    if (resolved != null) {
+                        startStream(resolved.url, resolved.userAgent)
+                    } else {
+                        // Last resort: the music service (works when YouTube isn't blocking it).
+                        startStream(url, YouTubeAudioResolver.BROWSER_USER_AGENT)
+                    }
+                }
+            }
+        }
         mediaSession?.isActive = true
         updateMetadata(title, artist, album, artworkUrl)
         updatePlaybackState()
         promoteToForeground(buildNotification(title ?: "Lunaris", artist ?: ""))
+    }
+
+    private fun startStream(url: String, userAgent: String) {
+        httpFactory.setUserAgent(userAgent)
+        player?.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+        player?.prepare()
     }
 
     fun play() { player?.play(); mediaSession?.isActive = true; updatePlaybackState() }
