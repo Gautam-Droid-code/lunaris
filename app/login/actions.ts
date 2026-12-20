@@ -51,10 +51,14 @@ export async function authenticate(_: AuthResult, form: FormData): Promise<AuthR
  */
 export async function signInWithGoogle(form: FormData) {
   const next = safeNext(String(form.get("next") ?? ""));
+  // The Android app opens Google in Chrome; native=1 tells /auth/callback to hand the
+  // code back to the app instead of signing Chrome in.
+  const native = form.get("native") === "1";
   let destination: string;
   try {
     const supabase = await createSupabase();
-    const redirectTo = `${await origin()}/auth/callback?next=${encodeURIComponent(next)}`;
+    const redirectTo =
+      `${await origin()}/auth/callback?next=${encodeURIComponent(next)}` + (native ? "&native=1" : "");
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo },

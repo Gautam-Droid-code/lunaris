@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useState, useSyncExternalStore } from "react";
 import { authenticate, signInWithGoogle, type AuthResult } from "@/app/login/actions";
 import { Notice } from "@/components/notice";
 import { loadLibrary } from "@/lib/library-store";
 import { safeNext } from "@/lib/safe-next";
 import { Capacitor } from "@capacitor/core";
+
+const noSubscribe = () => () => {};
 
 const fieldWrapper = "nm-field flex min-h-12 items-center px-4";
 
@@ -43,6 +45,8 @@ export function LoginForm() {
     status: "idle",
   });
   const signingUp = mode === "signup";
+  // false on the server, the real value on the client, without a hydration mismatch.
+  const isNative = useSyncExternalStore(noSubscribe, Capacitor.isNativePlatform, () => false);
 
   // A client navigation, not a reload, so whatever is playing keeps playing.
   useEffect(() => {
@@ -119,6 +123,9 @@ export function LoginForm() {
         or
         <span className="h-px flex-1 bg-current opacity-20" />
       </div>
+
+      {/* In the Android app, Google sign-in finishes in Chrome and must hop back into the app. */}
+      {isNative && <input type="hidden" name="native" value="1" />}
 
       {/* A separate form: Google sign-in redirects, it doesn't post the email/password fields. */}
       <button
