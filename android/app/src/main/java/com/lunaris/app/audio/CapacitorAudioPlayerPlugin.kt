@@ -38,6 +38,7 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
         val artist: String?,
         val album: String?,
         val artworkUrl: String?,
+        val durationSeconds: Double?,
     )
 
     private val connection = object : ServiceConnection {
@@ -49,7 +50,7 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
             s.setListener(this@CapacitorAudioPlayerPlugin)
             pending?.let {
                 pending = null
-                s.load(it.url, it.title, it.artist, it.album, it.artworkUrl)
+                s.load(it.url, it.title, it.artist, it.album, it.artworkUrl, it.durationSeconds)
                 s.play()
             }
         }
@@ -95,13 +96,14 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
         val artist = call.getString("artist")
         val album = call.getString("album")
         val artworkUrl = call.getString("artworkUrl")
+        val durationSeconds = call.getDouble("durationSeconds")?.takeIf { it > 0 }
         onMain {
             val s = service
             if (s == null) {
-                pending = PendingLoad(url, title, artist, album, artworkUrl)
+                pending = PendingLoad(url, title, artist, album, artworkUrl, durationSeconds)
                 ensureServiceStarted()
             } else {
-                s.load(url, title, artist, album, artworkUrl)
+                s.load(url, title, artist, album, artworkUrl, durationSeconds)
             }
         }
         call.resolve()

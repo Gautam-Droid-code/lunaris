@@ -14,6 +14,7 @@ type AudioEvents = {
 const PLAYING = 1;
 const PAUSED = 2;
 const ENDED = 0;
+const BUFFERING = 3;
 
 /** Song details for the phone's notification and lock screen, taken from the song being loaded. */
 function metaFor(track?: Track) {
@@ -27,6 +28,7 @@ function metaFor(track?: Track) {
         .join(", ") ?? "",
     album: track?.album?.name ?? "",
     artworkUrl: thumbs.at(-1)?.url ?? "",
+    durationSeconds: track?.durationSeconds ?? 0,
   };
 }
 
@@ -76,6 +78,7 @@ export function createNativeAudioBackend(element: HTMLElement, events: AudioEven
     if (s === "playing") events.onState(PLAYING);
     else if (s === "paused") events.onState(PAUSED);
     else if (s === "ended") events.onState(ENDED);
+    else if (s === "buffering") events.onState(BUFFERING);
     else if (s === "error") events.onError();
   });
   plugin.addListener("next", () => events.onNext?.());

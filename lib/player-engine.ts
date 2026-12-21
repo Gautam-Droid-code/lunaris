@@ -7,6 +7,8 @@ export type PlayerState = {
   queue: Track[];
   index: number;
   isPlaying: boolean;
+  /** A song is being fetched or buffered: the play button shows a loading ring. */
+  isLoading: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -48,6 +50,7 @@ export const initialState: PlayerState = {
   queue: [],
   index: -1,
   isPlaying: false,
+  isLoading: false,
   currentTime: 0,
   duration: 0,
   volume: 100,
@@ -158,6 +161,7 @@ export function createPlayer(
     update({
       currentTrack: track,
       index,
+      isLoading: true,
       currentTime: 0,
       duration: track.durationSeconds ?? 0,
     });
@@ -210,9 +214,12 @@ export function createPlayer(
     },
 
     handleState(code: number) {
-      if (code === BUFFERING) return;
+      if (code === BUFFERING) {
+        if (!state.isLoading) update({ isLoading: true });
+        return;
+      }
       const isPlaying = code === PLAYING;
-      if (state.isPlaying !== isPlaying) update({ isPlaying });
+      if (state.isPlaying !== isPlaying || state.isLoading) update({ isPlaying, isLoading: false });
 
       if (isPlaying) {
         skips = 0;
@@ -234,7 +241,7 @@ export function createPlayer(
       if (skips >= MAX_SKIPS_IN_A_ROW) {
         skips = 0;
         stopPolling();
-        update({ isPlaying: false });
+        update({ isPlaying: false, isLoading: false });
         showNotice("These songs can't play here");
         return;
       }
@@ -389,7 +396,7 @@ export function createPlayer(
       queueVersion += 1;
       unshuffledQueue = null;
       skips = 0;
-      update({ queue: [track], index: 0, currentTrack: track, currentTime: 0, duration: track.durationSeconds ?? 0 });
+      update({ queue: [track], index: 0, currentTrack: track, isLoading: true, currentTime: 0, duration: track.durationSeconds ?? 0 });
       if (backend) backend.load(track.videoId, track);
       else pendingTrack = track;
     },

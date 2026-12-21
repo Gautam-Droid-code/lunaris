@@ -59,8 +59,13 @@ class AudioPlaybackService : Service() {
     private var currentFallbackUrl: String? = null
     // The load() whose stream is in the player. Events from an older stream are ignored.
     private var streamGeneration = -1
-    // One quiet retry per song when its stream breaks (expired link, network drop).
-    private var retriedGeneration = -1
+    private var currentDurationSeconds: Double? = null
+    // Quiet retries for the current song when its stream breaks: first a fresh link for the
+    // same upload, then another upload of the same song. Reset on every load().
+    private var retries = 0
+    // True when nothing on YouTube worked and the music service is the stream: retrying the
+    // same lookups again would only keep the user waiting.
+    private var usingFallback = false
 
     interface PlaybackListener {
         fun onStateChanged(state: String)
@@ -151,7 +156,17 @@ class AudioPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    fun load(url: String, title: String?, artist: String?, album: String?, artworkUrl: String?) {
+    fun load(
+        url: String,
+        title: String?,
+        artist: String?,
+        album: String?,
+        artworkUrl: String?,
+        durationSeconds: Double? = null,
+    ) {
+        currentDurationSeconds = durationSeconds
+        retries = 0
+        usingFallback = false
         currentTitle = title
         currentArtist = artist
         currentAlbum = album
@@ -168,8 +183,9 @@ class AudioPlaybackService : Service() {
         if (videoId == null) {
             startStream(generation, url, YouTubeAudioResolver.BROWSER_USER_AGENT, 0L)
         } else {
-            resolveAndStart(generation, videoId, url, 0L)
+            resolveAndStart(generation, videoId, url, 0L, skipOriginal = false)
         }
+        listener?.onStateChanged("buffering")
         mediaSession?.isActive = true
         // Show the new song everywhere at once (notification, lock screen), then add its cover.
         publishMetadata()
@@ -178,36 +194,53 @@ class AudioPlaybackService : Service() {
         loadArtwork(generation, artworkUrl)
     }
 
-    private fun resolveAndStart(generation: Int, videoId: String, fallbackUrl: String, startAtMs: Long) {
+    private fun resolveAndStart(
+        generation: Int,
+        videoId: String,
+        fallbackUrl: String,
+        startAtMs: Long,
+        skipOriginal: Boolean,
+    ) {
+        val title = currentTitle
+        val artist = currentArtist
+        val duration = currentDurationSeconds
         thread(name = "resolve-$videoId") {
             // Find the audio on the phone itself; YouTube blocks the Vercel server as a bot.
-            // One failed lookup is often a hiccup, so try twice before giving up.
-            val resolved = YouTubeAudioResolver.resolve(videoId)
-                ?: run { Thread.sleep(700); YouTubeAudioResolver.resolve(videoId) }
+            // A failed lookup is often a hiccup, so try twice. If this upload really won't play,
+            // look for another upload of the same song before giving up on it.
+            val resolved = (if (skipOriginal) null else {
+                YouTubeAudioResolver.resolve(videoId)
+                    ?: run { Thread.sleep(700); YouTubeAudioResolver.resolve(videoId) }
+            }) ?: run {
+                if (generation != loadGeneration) null
+                else YouTubeAudioResolver.resolveAlternative(title, artist, duration, videoId)
+            }
             mainHandler.post {
                 if (generation != loadGeneration) return@post
                 if (resolved != null) {
+                    usingFallback = false
                     startStream(generation, resolved.url, resolved.userAgent, startAtMs)
                 } else {
                     // Last resort: the music service (works when YouTube isn't blocking it).
+                    usingFallback = true
                     startStream(generation, fallbackUrl, YouTubeAudioResolver.BROWSER_USER_AGENT, startAtMs)
                 }
             }
         }
     }
 
-    /** Gets a fresh stream for the current song and resumes at [positionMs]. False if already tried. */
+    /** Gets a fresh stream for the current song and resumes at [positionMs]. False once out of tries. */
     private fun retryStream(positionMs: Long): Boolean {
         val generation = loadGeneration
         val videoId = currentVideoId ?: return false
         val fallback = currentFallbackUrl ?: return false
-        if (retriedGeneration == generation) return false
-        retriedGeneration = generation
-        Log.i(TAG, "Stream broke at ${positionMs}ms, getting a fresh one for $videoId")
+        if (retries >= 2 || usingFallback) return false
+        retries += 1
+        Log.i(TAG, "Stream broke at ${positionMs}ms (try $retries), getting a fresh one for $videoId")
         streamGeneration = -1
         player?.stop()
         listener?.onStateChanged("buffering")
-        resolveAndStart(generation, videoId, fallback, positionMs)
+        resolveAndStart(generation, videoId, fallback, positionMs, skipOriginal = retries >= 2)
         return true
     }
 
@@ -316,4 +349,4 @@ class AudioPlaybackService : Service() {
         const val NOTIF_ID = 1001
         private const val TAG = "AudioPlaybackService"
     }
-}
+}
