@@ -1,5 +1,6 @@
 import type { PlayerBackend } from "@/lib/player-engine";
 import { Capacitor } from "@capacitor/core";
+import type { Track } from "@/lib/music";
 
 type AudioEvents = {
   onReady(backend: PlayerBackend): void;
@@ -14,16 +15,19 @@ const PLAYING = 1;
 const PAUSED = 2;
 const ENDED = 0;
 
-type TrackMeta = {
-  title?: string;
-  artist?: string;
-  album?: string;
-  artworkUrl?: string;
-};
-
-let currentMeta: TrackMeta = {};
-export function setNativeAudioMetadata(meta: TrackMeta) {
-  currentMeta = meta;
+/** Song details for the phone's notification and lock screen, taken from the song being loaded. */
+function metaFor(track?: Track) {
+  const thumbs = track?.thumbnails?.filter((t) => t.url) ?? [];
+  return {
+    title: track?.title ?? "",
+    artist:
+      track?.artists
+        ?.map((a) => a.name)
+        .filter(Boolean)
+        .join(", ") ?? "",
+    album: track?.album?.name ?? "",
+    artworkUrl: thumbs.at(-1)?.url ?? "",
+  };
 }
 
 function getPlugin(): any {
@@ -42,16 +46,12 @@ export function createNativeAudioBackend(element: HTMLElement, events: AudioEven
   let cachedDuration = 0;
 
   const backend: PlayerBackend = {
-    load: (videoId) => {
+    load: (videoId, track) => {
       const url = `${window.location.origin}/api/stream/${encodeURIComponent(videoId)}`;
+      cachedTime = 0;
+      cachedDuration = track?.durationSeconds ?? 0;
       plugin
-        .load({
-          url,
-          title: currentMeta.title ?? "",
-          artist: currentMeta.artist ?? "",
-          album: currentMeta.album ?? "",
-          artworkUrl: currentMeta.artworkUrl ?? "",
-        })
+        .load({ url, ...metaFor(track) })
         .then(() => plugin.play())
         .catch(() => events.onError());
     },

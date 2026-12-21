@@ -20,7 +20,8 @@ export type PlayerState = {
 
 /** The parts of a video player the engine needs. YouTube implements this in the browser. */
 export type PlayerBackend = {
-  load(videoId: string): void;
+  /** `track` carries the song's details so the phone's lock screen shows the right song. */
+  load(videoId: string, track?: Track): void;
   play(): void;
   pause(): void;
   seek(seconds: number): void;
@@ -72,7 +73,7 @@ export function createPlayer(
 ) {
   let state = initialState;
   let backend: PlayerBackend | null = null;
-  let pendingVideoId: string | null = null;
+  let pendingTrack: Track | null = null;
   const listeners = new Set<() => void>();
 
   // Each new queue gets a version, so a slow radio response can't join a later queue.
@@ -160,8 +161,8 @@ export function createPlayer(
       currentTime: 0,
       duration: track.durationSeconds ?? 0,
     });
-    if (backend) backend.load(track.videoId);
-    else pendingVideoId = track.videoId;
+    if (backend) backend.load(track.videoId, track);
+    else pendingTrack = track;
     extendIfNearEnd();
   }
 
@@ -204,8 +205,8 @@ export function createPlayer(
     connect(player: PlayerBackend) {
       backend = player;
       player.setVolume(state.volume);
-      if (pendingVideoId) player.load(pendingVideoId);
-      pendingVideoId = null;
+      if (pendingTrack) player.load(pendingTrack.videoId, pendingTrack);
+      pendingTrack = null;
     },
 
     handleState(code: number) {
@@ -389,8 +390,8 @@ export function createPlayer(
       unshuffledQueue = null;
       skips = 0;
       update({ queue: [track], index: 0, currentTrack: track, currentTime: 0, duration: track.durationSeconds ?? 0 });
-      if (backend) backend.load(track.videoId);
-      else pendingVideoId = track.videoId;
+      if (backend) backend.load(track.videoId, track);
+      else pendingTrack = track;
     },
 
     remotePlay() {

@@ -15,7 +15,7 @@ import type { Radio, Track } from "@/lib/music";
 import { createPlayer, initialState, type PlayerState } from "@/lib/player-engine";
 import { createAudioBackend } from "@/lib/audio-backend";
 import { connectMediaSession } from "@/lib/media-session";
-import { createNativeAudioBackend, setNativeAudioMetadata } from "@/lib/native-audio-backend";
+import { createNativeAudioBackend } from "@/lib/native-audio-backend";
 import { createYouTubePlayer } from "@/lib/youtube";
 import { Capacitor } from "@capacitor/core";
 
@@ -206,21 +206,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return connectMediaSession(player);
   }, []);
-
-  useEffect(() => {
-    setNativeAudioMetadata({
-      title: state.currentTrack?.title ?? undefined,
-      artist:
-        state.currentTrack?.artists
-          ?.map((a) => a.name)
-          .filter(Boolean)
-          .join(", ") || undefined,
-      album: state.currentTrack?.album?.name ?? undefined,
-      artworkUrl: state.currentTrack?.thumbnails?.length
-        ? state.currentTrack.thumbnails[state.currentTrack.thumbnails.length - 1].url
-        : undefined,
-    });
-  }, [state.currentTrack]);
 
   const value = useMemo(() => ({ ...state, ...actions }), [state]);
 

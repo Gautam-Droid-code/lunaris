@@ -53,6 +53,14 @@ class AudioPlaybackService : Service() {
     private var currentArtist: String? = null
     private var currentAlbum: String? = null
     private var currentArtworkUrl: String? = null
+    // Cover art of the current song only; cleared on every load() so an old cover never shows.
+    private var currentArtwork: Bitmap? = null
+    private var currentVideoId: String? = null
+    private var currentFallbackUrl: String? = null
+    // The load() whose stream is in the player. Events from an older stream are ignored.
+    private var streamGeneration = -1
+    // One quiet retry per song when its stream breaks (expired link, network drop).
+    private var retriedGeneration = -1
 
     interface PlaybackListener {
         fun onStateChanged(state: String)
@@ -71,23 +79,37 @@ class AudioPlaybackService : Service() {
             .build().apply {
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (streamGeneration != loadGeneration) return
                     when (playbackState) {
                         Player.STATE_READY -> {
                             listener?.onDurationChanged(duration.toDouble() / 1000.0)
                             listener?.onStateChanged(if (isPlaying) "playing" else "paused")
                             updatePlaybackState()
-                            updateMetadata(currentTitle, currentArtist, currentAlbum, currentArtworkUrl)
+                            publishMetadata()
                         }
                         Player.STATE_BUFFERING -> listener?.onStateChanged("buffering")
-                        Player.STATE_ENDED -> listener?.onStateChanged("ended")
+                        Player.STATE_ENDED -> {
+                            // A stream that stops well before the song's end was cut off by
+                            // YouTube or the network: pick it up again instead of skipping.
+                            val dur = duration
+                            val pos = currentPosition
+                            if (dur > 0 && pos < dur - 5_000 && retryStream(pos)) return
+                            listener?.onStateChanged("ended")
+                        }
                         Player.STATE_IDLE -> {}
                     }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (streamGeneration != loadGeneration) return
                     listener?.onStateChanged(if (isPlaying) "playing" else "paused")
                     updatePlaybackState()
                 }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (streamGeneration != loadGeneration) return
+                    Log.w(TAG, "Playback error, code ${error.errorCode}", error)
+                    // Stream links expire and phones drop network; get a fresh link and carry on
+                    // from the same spot once before telling the app the song can't play.
+                    if (retryStream(currentPosition)) return
                     listener?.onError(error.message ?: "playback error")
                 }
             })
@@ -134,37 +156,65 @@ class AudioPlaybackService : Service() {
         currentArtist = artist
         currentAlbum = album
         currentArtworkUrl = artworkUrl
+        currentArtwork = null
         val generation = ++loadGeneration
         // Stop the previous song right away; play() keeps playWhenReady set, so the new one
         // starts as soon as its stream is found.
         player?.stop()
+        player?.clearMediaItems()
         val videoId = YouTubeAudioResolver.videoIdFrom(url)
+        currentVideoId = videoId
+        currentFallbackUrl = url
         if (videoId == null) {
-            startStream(url, YouTubeAudioResolver.BROWSER_USER_AGENT)
+            startStream(generation, url, YouTubeAudioResolver.BROWSER_USER_AGENT, 0L)
         } else {
-            thread(name = "resolve-$videoId") {
-                // Find the audio on the phone itself; YouTube blocks the Vercel server as a bot.
-                val resolved = YouTubeAudioResolver.resolve(videoId)
-                mainHandler.post {
-                    if (generation != loadGeneration) return@post
-                    if (resolved != null) {
-                        startStream(resolved.url, resolved.userAgent)
-                    } else {
-                        // Last resort: the music service (works when YouTube isn't blocking it).
-                        startStream(url, YouTubeAudioResolver.BROWSER_USER_AGENT)
-                    }
+            resolveAndStart(generation, videoId, url, 0L)
+        }
+        mediaSession?.isActive = true
+        // Show the new song everywhere at once (notification, lock screen), then add its cover.
+        publishMetadata()
+        updatePlaybackState()
+        promoteToForeground(buildNotification())
+        loadArtwork(generation, artworkUrl)
+    }
+
+    private fun resolveAndStart(generation: Int, videoId: String, fallbackUrl: String, startAtMs: Long) {
+        thread(name = "resolve-$videoId") {
+            // Find the audio on the phone itself; YouTube blocks the Vercel server as a bot.
+            // One failed lookup is often a hiccup, so try twice before giving up.
+            val resolved = YouTubeAudioResolver.resolve(videoId)
+                ?: run { Thread.sleep(700); YouTubeAudioResolver.resolve(videoId) }
+            mainHandler.post {
+                if (generation != loadGeneration) return@post
+                if (resolved != null) {
+                    startStream(generation, resolved.url, resolved.userAgent, startAtMs)
+                } else {
+                    // Last resort: the music service (works when YouTube isn't blocking it).
+                    startStream(generation, fallbackUrl, YouTubeAudioResolver.BROWSER_USER_AGENT, startAtMs)
                 }
             }
         }
-        mediaSession?.isActive = true
-        updateMetadata(title, artist, album, artworkUrl)
-        updatePlaybackState()
-        promoteToForeground(buildNotification(title ?: "Lunaris", artist ?: ""))
     }
 
-    private fun startStream(url: String, userAgent: String) {
+    /** Gets a fresh stream for the current song and resumes at [positionMs]. False if already tried. */
+    private fun retryStream(positionMs: Long): Boolean {
+        val generation = loadGeneration
+        val videoId = currentVideoId ?: return false
+        val fallback = currentFallbackUrl ?: return false
+        if (retriedGeneration == generation) return false
+        retriedGeneration = generation
+        Log.i(TAG, "Stream broke at ${positionMs}ms, getting a fresh one for $videoId")
+        streamGeneration = -1
+        player?.stop()
+        listener?.onStateChanged("buffering")
+        resolveAndStart(generation, videoId, fallback, positionMs)
+        return true
+    }
+
+    private fun startStream(generation: Int, url: String, userAgent: String, startAtMs: Long) {
+        streamGeneration = generation
         httpFactory.setUserAgent(userAgent)
-        player?.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+        player?.setMediaItem(MediaItem.fromUri(Uri.parse(url)), startAtMs)
         player?.prepare()
     }
 
@@ -194,27 +244,47 @@ class AudioPlaybackService : Service() {
         mediaSession?.setPlaybackState(pb)
     }
 
-    private fun updateMetadata(title: String?, artist: String?, album: String?, artworkUrl: String?) {
+    /** Sends the current song's details to the lock screen and notification together. */
+    private fun publishMetadata() {
         val dur = player?.duration?.takeIf { it > 0 } ?: 0L
         val meta = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title ?: "")
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist ?: "")
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album ?: "")
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle ?: "")
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist ?: "")
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentAlbum ?: "")
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dur)
-        if (!artworkUrl.isNullOrBlank()) {
-            thread {
-                try {
-                    val bmp = BitmapFactory.decodeStream(URL(artworkUrl).openStream())
-                    meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
-                    mediaSession?.setMetadata(meta.build())
-                } catch (_: Exception) { }
+        currentArtwork?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+        mediaSession?.setMetadata(meta.build())
+        refreshNotification()
+    }
+
+    /** Downloads the cover off the main thread; drops it if another song started meanwhile. */
+    private fun loadArtwork(generation: Int, artworkUrl: String?) {
+        if (artworkUrl.isNullOrBlank()) return
+        thread(name = "artwork") {
+            val bmp: Bitmap = (try {
+                URL(artworkUrl).openStream().use { BitmapFactory.decodeStream(it) }
+            } catch (_: Exception) { null }) ?: return@thread
+            mainHandler.post {
+                if (generation != loadGeneration) return@post
+                currentArtwork = bmp
+                publishMetadata()
             }
-        } else {
-            mediaSession?.setMetadata(meta.build())
         }
     }
 
-    private fun buildNotification(title: String, text: String): Notification {
+    private fun refreshNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification())
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not update notification", e)
+        }
+    }
+
+    private fun buildNotification(
+        title: String = currentTitle?.takeIf { it.isNotBlank() } ?: "Lunaris",
+        text: String = currentArtist ?: "",
+    ): Notification {
         val channelId = "lunaris_audio"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -229,6 +299,8 @@ class AudioPlaybackService : Service() {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pi)
+            .setLargeIcon(currentArtwork)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setStyle(androidx.media.app.NotificationCompat.MediaStyle().setMediaSession(mediaSession?.sessionToken))
             .build()
@@ -244,4 +316,4 @@ class AudioPlaybackService : Service() {
         const val NOTIF_ID = 1001
         private const val TAG = "AudioPlaybackService"
     }
-}
+}
