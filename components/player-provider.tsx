@@ -117,6 +117,10 @@ function PlayerHost({ visible }: { visible: boolean }) {
           onLoadFailure: player.handleLoadFailure,
           onNext: () => player.next(),
           onPrev: () => player.prev(),
+          onTrackChanged: player.nativeTrackChanged,
+          onQueueExtended: player.nativeQueueExtended,
+          onSkipped: player.nativeSkipped,
+          onGaveUp: player.nativeGaveUp,
         });
       } else if (useAudio) {
         createAudioBackend(host, {

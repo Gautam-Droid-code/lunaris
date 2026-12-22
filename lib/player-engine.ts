@@ -30,6 +30,23 @@ export type PlayerBackend = {
   setVolume(volume: number): void;
   time(): number;
   duration(): number;
+  /**
+   * Backends that can play the next song by themselves (the Android app) get the queue on
+   * every change. They keep playing through it while the web page is asleep, and report back
+   * through the native* methods below.
+   */
+  syncQueue?(snapshot: QueueSnapshot): void;
+};
+
+export type QueueSnapshot = {
+  tracks: Track[];
+  index: number;
+  repeat: Repeat;
+  /** False while following someone in a group session: the leader picks the songs. */
+  autoAdvance: boolean;
+  stopAfterCurrent: boolean;
+  /** Changes whenever the app jumps to a song, so late news from the phone is ignored. */
+  version: number;
 };
 
 // Values of YT.PlayerState.
@@ -90,9 +107,53 @@ export function createPlayer(
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Queue syncing with a backend that advances by itself (see PlayerBackend.syncQueue).
+  let syncVersion = 0;
+  let quietSync = false;
+  let synced: PlayerState | null = null;
+
+  function syncBackend(force = false) {
+    if (!backend?.syncQueue) return;
+    const last = synced;
+    const changed =
+      force ||
+      !last ||
+      last.queue !== state.queue ||
+      last.index !== state.index ||
+      last.repeat !== state.repeat ||
+      last.stopAfterCurrent !== state.stopAfterCurrent ||
+      last.followMode !== state.followMode;
+    if (!changed) return;
+    // A jump to another song (not songs being appended, not news from the phone) starts a new
+    // version, so the phone's report of an older auto-advance can't undo the jump.
+    if (!quietSync && (!last || last.index !== state.index || last.currentTrack !== state.currentTrack)) {
+      syncVersion += 1;
+    }
+    synced = state;
+    backend.syncQueue({
+      tracks: state.queue,
+      index: state.index,
+      repeat: state.repeat,
+      autoAdvance: !state.followMode,
+      stopAfterCurrent: state.stopAfterCurrent,
+      version: syncVersion,
+    });
+  }
+
   function update(patch: Partial<PlayerState>) {
     state = { ...state, ...patch };
+    syncBackend();
     listeners.forEach((listener) => listener());
+  }
+
+  /** Applies a change without starting a new sync version (appends, news from the phone). */
+  function quietly(fn: () => void) {
+    quietSync = true;
+    try {
+      fn();
+    } finally {
+      quietSync = false;
+    }
   }
 
   function showNotice(notice: string) {
@@ -139,7 +200,7 @@ export function createPlayer(
         });
         if (fresh.length === 0) return;
         unshuffledQueue?.push(...fresh);
-        update({ queue: [...state.queue, ...fresh] });
+        quietly(() => update({ queue: [...state.queue, ...fresh] }));
       })
       .catch(() => {
         // The current track keeps playing; the queue just stops when it runs out.
@@ -208,6 +269,7 @@ export function createPlayer(
 
     connect(player: PlayerBackend) {
       backend = player;
+      syncBackend(true);
       player.setVolume(state.volume);
       if (pendingTrack) player.load(pendingTrack.videoId, pendingTrack);
       pendingTrack = null;
@@ -247,6 +309,52 @@ export function createPlayer(
       }
       showNotice(`Skipped “${state.currentTrack?.title ?? "that song"}”, it can't play here`);
       void advance();
+    },
+
+    /** The phone moved to another queued song by itself (screen off, notification buttons). */
+    nativeTrackChanged(index: number, videoId: string, version: number, resync = false) {
+      if (version !== syncVersion) return;
+      if (state.currentTrack?.videoId === videoId && state.index === index) return;
+      let at = state.queue[index]?.videoId === videoId ? index : -1;
+      if (at < 0) at = state.queue.findIndex((track) => track.videoId === videoId);
+      if (at < 0) return;
+      const track = state.queue[at];
+      startAnnounced = false;
+      quietly(() =>
+        update({
+          currentTrack: track,
+          index: at,
+          isLoading: !resync,
+          currentTime: 0,
+          duration: track.durationSeconds ?? 0,
+        }),
+      );
+      extendIfNearEnd();
+    },
+
+    /** The phone fetched more songs for the queue by itself. */
+    nativeQueueExtended(tracks: Track[]) {
+      const seen = new Set(state.queue.map((track) => track.videoId));
+      const fresh = tracks.filter((track) => {
+        if (!track?.videoId || seen.has(track.videoId)) return false;
+        seen.add(track.videoId);
+        return true;
+      });
+      if (fresh.length === 0) return;
+      unshuffledQueue?.push(...fresh);
+      quietly(() => update({ queue: [...state.queue, ...fresh] }));
+    },
+
+    /** The phone skipped a song that couldn't play, and moved on by itself. */
+    nativeSkipped(title: string) {
+      showNotice(`Skipped “${title || "that song"}”, it can't play here`);
+    },
+
+    /** The phone stopped after too many songs in a row couldn't play. */
+    nativeGaveUp() {
+      stopPolling();
+      update({ isPlaying: false, isLoading: false });
+      showNotice("These songs can't play here");
     },
 
     handleLoadFailure() {

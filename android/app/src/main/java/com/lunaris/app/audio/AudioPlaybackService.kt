@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -27,7 +28,15 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import android.os.Handler
 import android.os.Looper
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class AudioPlaybackService : Service() {
@@ -67,11 +76,48 @@ class AudioPlaybackService : Service() {
     // same lookups again would only keep the user waiting.
     private var usingFallback = false
 
+    // The queue lives here too, so the next song starts even when Android has put the web page
+    // to sleep (screen off, app in the background). See PlaybackQueue.
+    private val queue = PlaybackQueue()
+    /** The site's address, e.g. https://lunaris-droid-nerds.vercel.app (for radio + reports). */
+    private var baseUrl: String? = null
+    private var skipsInARow = 0
+    // Between songs the player is stopped, so it holds no wake lock; with the screen off the
+    // phone could fall asleep mid-lookup and the next song would never start. Hold our own.
+    private val lookupWakeLock: PowerManager.WakeLock? by lazy {
+        try {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lunaris:song-lookup")
+                .apply { setReferenceCounted(false) }
+        } catch (e: Exception) {
+            Log.w(TAG, "No wake lock", e)
+            null
+        }
+    }
+    private var extending = false
+    // Stream links found ahead of time for the next song, so it starts at once. videoId -> (link, when).
+    private val prefetched = ConcurrentHashMap<String, Pair<YouTubeAudioResolver.Resolved, Long>>()
+    private val prefetching: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
     interface PlaybackListener {
         fun onStateChanged(state: String)
         fun onTimeChanged(seconds: Double)
         fun onDurationChanged(seconds: Double)
         fun onError(message: String)
+        /** The phone moved to another song in the queue by itself. */
+        fun onTrackChanged(index: Int, videoId: String, version: Int)
+        /** The phone fetched more songs for the queue (JSON array of tracks). */
+        fun onQueueExtended(tracksJson: String)
+        /** A song couldn't play at all and was skipped. */
+        fun onSkipped(title: String)
+        /** Too many songs in a row couldn't play; playback stopped. */
+        fun onGaveUp()
     }
 
     fun setListener(l: PlaybackListener?) { listener = l }
@@ -91,6 +137,7 @@ class AudioPlaybackService : Service() {
                             listener?.onStateChanged(if (isPlaying) "playing" else "paused")
                             updatePlaybackState()
                             publishMetadata()
+                            prefetchNext()
                         }
                         Player.STATE_BUFFERING -> listener?.onStateChanged("buffering")
                         Player.STATE_ENDED -> {
@@ -99,13 +146,14 @@ class AudioPlaybackService : Service() {
                             val dur = duration
                             val pos = currentPosition
                             if (dur > 0 && pos < dur - 5_000 && retryStream(pos)) return
-                            listener?.onStateChanged("ended")
+                            onSongEnded()
                         }
                         Player.STATE_IDLE -> {}
                     }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (streamGeneration != loadGeneration) return
+                    if (isPlaying) skipsInARow = 0
                     listener?.onStateChanged(if (isPlaying) "playing" else "paused")
                     updatePlaybackState()
                 }
@@ -115,7 +163,8 @@ class AudioPlaybackService : Service() {
                     // Stream links expire and phones drop network; get a fresh link and carry on
                     // from the same spot once before telling the app the song can't play.
                     if (retryStream(currentPosition)) return
-                    listener?.onError(error.message ?: "playback error")
+                    report("stream_error", "code ${error.errorCode}: ${error.message}")
+                    songFailed(error.message ?: "playback error")
                 }
             })
         }
@@ -123,8 +172,13 @@ class AudioPlaybackService : Service() {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() { player?.play(); updatePlaybackState() }
                 override fun onPause() { player?.pause(); updatePlaybackState() }
-                override fun onSkipToNext() { listener?.onStateChanged("next") }
-                override fun onSkipToPrevious() { listener?.onStateChanged("prev") }
+                // Handled here, not in the web page, so the buttons work with the screen off.
+                override fun onSkipToNext() {
+                    if (ownsQueue()) skipToNext() else listener?.onStateChanged("next")
+                }
+                override fun onSkipToPrevious() {
+                    if (ownsQueue()) skipToPrevious() else listener?.onStateChanged("prev")
+                }
                 override fun onSeekTo(pos: Long) { player?.seekTo(pos); updatePlaybackState() }
                 override fun onStop() { player?.stop(); updatePlaybackState() }
             })
@@ -204,18 +258,27 @@ class AudioPlaybackService : Service() {
         val title = currentTitle
         val artist = currentArtist
         val duration = currentDurationSeconds
+        try { lookupWakeLock?.acquire(60_000) } catch (_: Exception) { }
         thread(name = "resolve-$videoId") {
             // Find the audio on the phone itself; YouTube blocks the Vercel server as a bot.
             // A failed lookup is often a hiccup, so try twice. If this upload really won't play,
             // look for another upload of the same song before giving up on it.
-            val resolved = (if (skipOriginal) null else {
+            val ahead = if (skipOriginal) null else prefetched.remove(videoId)
+                ?.takeIf { System.currentTimeMillis() - it.second < PREFETCH_MAX_AGE_MS }?.first
+            val resolved = ahead ?: (if (skipOriginal) null else {
                 YouTubeAudioResolver.resolve(videoId)
                     ?: run { Thread.sleep(700); YouTubeAudioResolver.resolve(videoId) }
             }) ?: run {
                 if (generation != loadGeneration) null
                 else YouTubeAudioResolver.resolveAlternative(title, artist, duration, videoId)
+                    ?.also { report("used_other_upload", null, videoId, title) }
+            }
+            if (resolved == null && generation == loadGeneration) {
+                report("no_stream_found", null, videoId, title)
             }
             mainHandler.post {
+                // The player keeps the phone awake from here (WAKE_MODE_NETWORK).
+                try { lookupWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
                 if (generation != loadGeneration) return@post
                 if (resolved != null) {
                     usingFallback = false
@@ -242,6 +305,191 @@ class AudioPlaybackService : Service() {
         listener?.onStateChanged("buffering")
         resolveAndStart(generation, videoId, fallback, positionMs, skipOriginal = retries >= 2)
         return true
+    }
+
+    // ---- Queue: the phone's own copy, so songs keep coming with the screen off ----
+
+    /** The web app sends its queue here whenever it changes. */
+    fun setQueue(
+        items: List<QueueItem>,
+        index: Int,
+        repeat: String,
+        autoAdvance: Boolean,
+        stopAfterCurrent: Boolean,
+        version: Int,
+        base: String?,
+    ) {
+        queue.replace(items, index)
+        queue.repeat = repeat
+        queue.autoAdvance = autoAdvance
+        queue.stopAfterCurrent = stopAfterCurrent
+        queue.version = version
+        if (!base.isNullOrBlank()) baseUrl = base.trimEnd('/')
+        prefetchNext()
+    }
+
+    /** Index, song and version the phone is on, so the web app can catch up after sleeping. */
+    fun queueState(): Triple<Int, String?, Int> = Triple(queue.index, queue.current()?.videoId, queue.version)
+
+    private fun ownsQueue() = queue.autoAdvance && queue.items.isNotEmpty()
+
+    private fun onSongEnded() {
+        when {
+            // Sleep timer, group-session follower or no queue: the web app decides.
+            queue.stopAfterCurrent || !ownsQueue() -> listener?.onStateChanged("ended")
+            queue.repeat == "one" -> { player?.seekTo(0); player?.play() }
+            else -> advance()
+        }
+    }
+
+    /** A song can't play even after retries: skip it here instead of waiting for the web page. */
+    private fun songFailed(message: String) {
+        if (!ownsQueue()) {
+            listener?.onError(message)
+            return
+        }
+        skipsInARow += 1
+        if (skipsInARow >= MAX_SKIPS_IN_A_ROW) {
+            skipsInARow = 0
+            report("gave_up", message)
+            player?.pause()
+            listener?.onGaveUp()
+            return
+        }
+        report("skipped", message)
+        listener?.onSkipped(currentTitle ?: "that song")
+        advance()
+    }
+
+    fun skipToNext() {
+        if (!ownsQueue()) return
+        advance()
+    }
+
+    fun skipToPrevious() {
+        if (!ownsQueue()) return
+        val prev = queue.prevIndex(player?.currentPosition ?: 0L)
+        if (prev == null) {
+            player?.seekTo(0)
+            updatePlaybackState()
+        } else {
+            playIndex(prev)
+        }
+    }
+
+    /** Moves to the next song; fetches more songs first if the queue ran out. */
+    private fun advance() {
+        val next = queue.nextIndex()
+        if (next != null) {
+            playIndex(next)
+            if (queue.needsMore()) extendQueue(null)
+            return
+        }
+        extendQueue {
+            val after = queue.nextIndex()
+            if (after != null) playIndex(after)
+            else listener?.onStateChanged("ended")
+        }
+    }
+
+    private fun playIndex(index: Int) {
+        val item = queue.items.getOrNull(index) ?: return
+        queue.index = index
+        load(
+            streamUrlFor(item.videoId),
+            item.title,
+            item.artist,
+            item.album,
+            item.artworkUrl,
+            item.durationSeconds,
+        )
+        player?.playWhenReady = true
+        listener?.onTrackChanged(index, item.videoId, queue.version)
+    }
+
+    private fun streamUrlFor(videoId: String): String =
+        "${baseUrl ?: ""}/api/stream/$videoId"
+
+    /** Gets "more like this" songs from the site's radio, like the web app does. */
+    private fun extendQueue(then: (() -> Unit)?) {
+        val base = baseUrl
+        val seed = queue.items.lastOrNull()
+        if (base == null || seed == null || extending) {
+            then?.invoke()
+            return
+        }
+        extending = true
+        thread(name = "radio") {
+            val added: List<QueueItem> = try {
+                val req = Request.Builder().url("$base/api/radio/${seed.videoId}").build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) emptyList<QueueItem>() else parseTracks(resp.body?.string())
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Radio failed", e)
+                emptyList<QueueItem>()
+            }
+            mainHandler.post {
+                extending = false
+                val fresh = queue.append(added)
+                if (fresh.isNotEmpty()) {
+                    listener?.onQueueExtended(JSONArray(fresh.mapNotNull { item -> item.raw?.let { raw -> JSONObject(raw) } }).toString())
+                } else if (then != null) {
+                    report("queue_ran_out", "radio gave no new songs", seed.videoId, seed.title)
+                }
+                then?.invoke()
+            }
+        }
+    }
+
+    private fun parseTracks(body: String?): List<QueueItem> {
+        if (body.isNullOrBlank() || body == "null") return emptyList()
+        val tracks = JSONObject(body).optJSONArray("tracks") ?: return emptyList()
+        return (0 until tracks.length()).mapNotNull { i -> tracks.optJSONObject(i)?.let { itemFromJson(it) } }
+    }
+
+    /** Finds the next song's stream link while this one plays, so the switch is instant. */
+    private fun prefetchNext() {
+        val next = queue.upcoming() ?: return
+        val id = next.videoId
+        val have = prefetched[id]
+        if (have != null && System.currentTimeMillis() - have.second < PREFETCH_MAX_AGE_MS) return
+        if (!prefetching.add(id)) return
+        thread(name = "prefetch-$id") {
+            try {
+                YouTubeAudioResolver.resolve(id)?.let { prefetched[id] = it to System.currentTimeMillis() }
+            } finally {
+                prefetching.remove(id)
+            }
+        }
+    }
+
+    /**
+     * Sends a playback problem to the site (/api/telemetry), so problems show up in the
+     * database before anyone has to report them. Never blocks playback; failures are ignored.
+     */
+    private fun report(kind: String, detail: String?, videoId: String? = currentVideoId, title: String? = currentTitle) {
+        val base = baseUrl ?: return
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Exception) { null }
+        val body = JSONObject()
+            .put("kind", kind)
+            .put("videoId", videoId ?: JSONObject.NULL)
+            .put("title", title ?: JSONObject.NULL)
+            .put("detail", detail?.take(500) ?: JSONObject.NULL)
+            .put("appVersion", version ?: JSONObject.NULL)
+            .put("platform", "android")
+            .toString()
+        thread(name = "report") {
+            try {
+                val req = Request.Builder()
+                    .url("$base/api/telemetry")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                http.newCall(req).execute().close()
+            } catch (_: Exception) { }
+        }
     }
 
     private fun startStream(generation: Int, url: String, userAgent: String, startAtMs: Long) {
@@ -340,6 +588,7 @@ class AudioPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        try { lookupWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
         player?.release()
         mediaSession?.release()
         super.onDestroy()
@@ -347,6 +596,35 @@ class AudioPlaybackService : Service() {
 
     companion object {
         const val NOTIF_ID = 1001
+        private const val MAX_SKIPS_IN_A_ROW = 5
+        private const val PREFETCH_MAX_AGE_MS = 90 * 60 * 1000L
+
+        /** Reads a track the way the web app sends it (lib/music.ts Track). */
+        fun itemFromJson(o: JSONObject): QueueItem? {
+            val id = o.optString("videoId").takeIf { it.isNotBlank() } ?: return null
+            val artists = o.optJSONArray("artists")
+            val artist = if (artists == null) o.optString("artist").takeIf { it.isNotBlank() } else
+                (0 until artists.length())
+                    .mapNotNull { artists.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() && n != "null" } }
+                    .joinToString(", ")
+                    .takeIf { it.isNotBlank() }
+            val thumbs = o.optJSONArray("thumbnails")
+            val artwork = if (thumbs != null && thumbs.length() > 0) {
+                thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
+            } else o.optString("artworkUrl").takeIf { it.isNotBlank() }
+            val album = o.optJSONObject("album")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: o.optString("albumName").takeIf { it.isNotBlank() }
+            val dur = o.optDouble("durationSeconds", Double.NaN).takeIf { !it.isNaN() && it > 0 }
+            return QueueItem(
+                videoId = id,
+                title = o.optString("title").takeIf { it.isNotBlank() && it != "null" },
+                artist = artist,
+                album = album,
+                artworkUrl = artwork?.takeIf { it.isNotBlank() },
+                durationSeconds = dur,
+                raw = o.toString(),
+            )
+        }
         private const val TAG = "AudioPlaybackService"
     }
 }

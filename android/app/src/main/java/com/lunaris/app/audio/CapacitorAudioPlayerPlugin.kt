@@ -12,6 +12,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONArray
 
 /**
  * Bridges the web player to AudioPlaybackService.
@@ -31,6 +32,8 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
 
     // A load() that arrived before the service connected; applied in onServiceConnected.
     private var pending: PendingLoad? = null
+    // Likewise the latest queue.
+    private var pendingQueue: (AudioPlaybackService.() -> Unit)? = null
 
     private data class PendingLoad(
         val url: String,
@@ -48,6 +51,10 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
             bound = true
             binding = false
             s.setListener(this@CapacitorAudioPlayerPlugin)
+            pendingQueue?.let { applyQueue ->
+                pendingQueue = null
+                applyQueue(s)
+            }
             pending?.let {
                 pending = null
                 s.load(it.url, it.title, it.artist, it.album, it.artworkUrl, it.durationSeconds)
@@ -107,6 +114,46 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
             }
         }
         call.resolve()
+    }
+
+    /** The web app's queue: tracks [{videoId,title,artist,albumName,artworkUrl,durationSeconds}]. */
+    @PluginMethod
+    fun setQueue(call: PluginCall) {
+        val tracks = call.getArray("tracks") ?: com.getcapacitor.JSArray()
+        val items = (0 until tracks.length()).mapNotNull { i ->
+            tracks.optJSONObject(i)?.let { AudioPlaybackService.itemFromJson(it) }
+        }
+        val index = call.getInt("index") ?: 0
+        val repeat = call.getString("repeat") ?: "off"
+        val autoAdvance = call.getBoolean("autoAdvance") ?: true
+        val stopAfterCurrent = call.getBoolean("stopAfterCurrent") ?: false
+        val version = call.getInt("version") ?: 0
+        val base = call.getString("base")
+        val applyQueue: AudioPlaybackService.() -> Unit = {
+            this.setQueue(items, index, repeat, autoAdvance, stopAfterCurrent, version, base)
+        }
+        onMain {
+            val s = service
+            if (s == null) pendingQueue = applyQueue else applyQueue(s)
+        }
+        call.resolve()
+    }
+
+    /** Where the phone is in the queue; the web app calls this when it wakes up. */
+    @PluginMethod
+    fun getQueueState(call: PluginCall) {
+        bridge.executeOnMainThread {
+            val r = JSObject()
+            val s = service
+            if (s != null) {
+                val (index, videoId, version) = s.queueState()
+                r.put("index", index)
+                r.put("videoId", videoId)
+                r.put("version", version)
+                r.put("time", try { s.currentTime() } catch (_: Exception) { 0.0 })
+            }
+            call.resolve(r)
+        }
     }
 
     @PluginMethod
@@ -171,6 +218,30 @@ class CapacitorAudioPlayerPlugin : Plugin(), AudioPlaybackService.PlaybackListen
         val data = JSObject()
         data.put("value", seconds)
         notifyListeners("duration", data)
+    }
+
+    override fun onTrackChanged(index: Int, videoId: String, version: Int) {
+        val data = JSObject()
+        data.put("index", index)
+        data.put("videoId", videoId)
+        data.put("version", version)
+        notifyListeners("trackChanged", data)
+    }
+
+    override fun onQueueExtended(tracksJson: String) {
+        val data = JSObject()
+        data.put("tracks", JSONArray(tracksJson))
+        notifyListeners("queueExtended", data)
+    }
+
+    override fun onSkipped(title: String) {
+        val data = JSObject()
+        data.put("title", title)
+        notifyListeners("skipped", data)
+    }
+
+    override fun onGaveUp() {
+        notifyListeners("gaveUp", JSObject())
     }
 
     override fun onError(message: String) {
