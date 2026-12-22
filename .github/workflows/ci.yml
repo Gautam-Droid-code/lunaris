@@ -37,7 +37,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - uses: android-actions/setup-android@v3
+      # GitHub's Ubuntu runners already include the Android SDK (ANDROID_HOME is set).
       - run: npm install --no-audit --no-fund
       - run: npx cap sync android
       - name: Unit tests and debug APK
